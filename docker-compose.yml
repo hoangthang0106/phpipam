@@ -1,0 +1,99 @@
+# IT-MANAGER / phpIPAM / Portainer
+# Host 192.168.20.194 | WEB TCP 18898:18898 (same port inside/outside)
+# NO extra Docker bridge or subnet: all three services share the web container's
+# existing default bridge network namespace; database listens only on loopback.
+# Before deploying, remove the NocoDB stack binding host port 18898 (KEEP its data volume).
+# Set IPAM_DB_PASS and IPAM_DB_ROOT_PASS as Portainer Stack environment variables.
+services:
+  phpipam-web:
+    image: phpipam/phpipam-www:latest
+    container_name: phpipam-web-18898
+    restart: unless-stopped
+    network_mode: bridge
+    ports:
+      - "18898:18898/tcp"
+    environment:
+      TZ: "Asia/Ho_Chi_Minh"
+      IPAM_DATABASE_HOST: "127.0.0.1"
+      IPAM_DATABASE_NAME: "phpipam"
+      IPAM_DATABASE_USER: "phpipam"
+      IPAM_DATABASE_PASS: "${IPAM_DB_PASS:?SET_IPAM_DB_PASS_IN_PORTAINER}"
+      IPAM_DATABASE_WEBHOST: "%"
+    # The published official phpIPAM image defaults to Apache port 80.
+    # Set both Apache Listen and VirtualHost to 18898 before starting it.
+    command:
+      - /bin/sh
+      - -ec
+      - |
+        sed -i 's/^Listen 80$/Listen 18898/' /etc/apache2/httpd.conf
+        sed -i 's/<VirtualHost [*]:80>/<VirtualHost *:18898>/' /etc/apache2/conf.d/phpipam.conf
+        grep -q '^Listen 18898$' /etc/apache2/httpd.conf
+        exec /start_apache2
+    cap_add:
+      - NET_ADMIN
+      - NET_RAW
+    volumes:
+      - phpipam_18898_logo:/phpipam/css/images/logo
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  phpipam-db:
+    image: mariadb:11.4
+    container_name: phpipam-mariadb-18898
+    restart: unless-stopped
+    # Share web's existing network namespace to reach it on 127.0.0.1.
+    # Database port 3306 is NOT published to the Docker host/LAN.
+    network_mode: "service:phpipam-web"
+    depends_on:
+      - phpipam-web
+    command:
+      - "--bind-address=127.0.0.1"
+    environment:
+      TZ: "Asia/Ho_Chi_Minh"
+      MARIADB_ROOT_PASSWORD: "${IPAM_DB_ROOT_PASS:?SET_IPAM_DB_ROOT_PASS_IN_PORTAINER}"
+    volumes:
+      - phpipam_18898_db:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      start_period: 120s
+      interval: 15s
+      timeout: 5s
+      retries: 10
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  phpipam-cron:
+    image: phpipam/phpipam-cron:latest
+    container_name: phpipam-cron-18898
+    restart: unless-stopped
+    network_mode: "service:phpipam-web"
+    depends_on:
+      phpipam-db:
+        condition: service_healthy
+    environment:
+      TZ: "Asia/Ho_Chi_Minh"
+      IPAM_DATABASE_HOST: "127.0.0.1"
+      IPAM_DATABASE_NAME: "phpipam"
+      IPAM_DATABASE_USER: "phpipam"
+      IPAM_DATABASE_PASS: "${IPAM_DB_PASS:?SET_IPAM_DB_PASS_IN_PORTAINER}"
+      SCAN_INTERVAL: "15m"
+    cap_add:
+      - NET_ADMIN
+      - NET_RAW
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+volumes:
+  phpipam_18898_db:
+    name: phpipam_18898_db
+  phpipam_18898_logo:
+    name: phpipam_18898_logo
